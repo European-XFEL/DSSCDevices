@@ -94,8 +94,8 @@ if (BUILD_TESTS)
     add_executable(
        test-${CMAKE_PROJECT_NAME}
        tests/c++/testrunner.cc   # The test runner entry point
-       tests/c++/testDsscPpt.cc
-       tests/c++/testPPTScenes.cc
+       tests/c++/testDsscProcessor.cc
+       tests/c++/testLadderParameterTrimming.cc
     )
 
     include("../cmake/find_dep.cmake")

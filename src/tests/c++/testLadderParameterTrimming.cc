@@ -8,10 +8,15 @@
 
 #include "../../LadderParameterTrimming/DsscLadderParameterTrimming.hh"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <cstdlib>
 #include <memory>
 #include <gtest/gtest.h>
 #include <sstream>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 
 #include "karabo/core/DeviceClient.hh"
@@ -26,6 +31,7 @@
 #define LOG_PRIORITY     "DEBUG"  // Can also be "FATAL", "INFO" or "ERROR"
 
 #define DEV_CLI_TIMEOUT_SEC 2
+#define STATE_TIMEOUT_SEC   10
 
 
 /**
@@ -37,6 +43,11 @@ protected:
     LadderTrimmingFixture() = default;
 
     void SetUp( ) {
+        // Use a private broker topic, so that the test can never reach
+        // devices (or hardware) running on the shared lab broker.
+        const std::string topic = "DSSC_TEST_" + std::to_string(::getpid());
+        ::setenv("KARABO_BROKER_TOPIC", topic.c_str(), 1);
+
         m_eventLoopThread = std::thread(&karabo::net::EventLoop::work);
 
         // Load the library dynamically
@@ -75,6 +86,18 @@ protected:
         << "Failed to deinstantiate device '" << TEST_DEVICE_ID << "'";
     }
 
+    // Poll the device state until it leaves `transient`, or the timeout expires.
+    karabo::data::State waitWhileState(const karabo::data::State& transient) {
+        using karabo::data::State;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(STATE_TIMEOUT_SEC);
+        State state = m_deviceCli->get<State>(TEST_DEVICE_ID, "state");
+        while (state == transient && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            state = m_deviceCli->get<State>(TEST_DEVICE_ID, "state");
+        }
+        return state;
+    }
+
     std::thread m_eventLoopThread;
 
     karabo::core::DeviceServer::Pointer m_deviceSrv;
@@ -82,15 +105,43 @@ protected:
 };
 
 
+/**
+ * Copy the default full config file shipped with the device sources, and the
+ * files it lists, into a fresh temporary directory. The device rewrites these
+ * files during initialization, so it must not be pointed at the sources.
+ *
+ * @return the path of the copied full config file
+ */
+static std::string copyDefaultFullConfig() {
+    namespace fs = std::filesystem;
+    // __FILE__ is <src>/tests/c++/<this file>
+    const fs::path srcConfigDir = fs::path(__FILE__).parent_path().parent_path().parent_path() / "ConfigFiles";
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("dssc_trimming_test_" + std::to_string(::getpid()));
+    fs::remove_all(tmpDir);
+    fs::create_directories(tmpDir);
+
+    const std::string confName = "F2Init.conf";
+    fs::copy_file(srcConfigDir / confName, tmpDir / confName);
+
+    // Lines starting with "---" are section titles, the others name the files.
+    std::ifstream conf(srcConfigDir / confName);
+    std::string line;
+    while (std::getline(conf, line)) {
+        if (line.empty() || line.rfind("---", 0) == 0) continue;
+        fs::copy_file(srcConfigDir / line, tmpDir / line);
+    }
+    return (tmpDir / confName).string();
+}
+
+
 TEST_F(LadderTrimmingFixture, testDeviceInstantiation){
+    using karabo::data::Hash;
+    using karabo::data::State;
 
-    // Make use of the default config files saved with the device sources.
-    std::stringstream fullConfigFileName;
-    const std::string filename = __FILE__;
-    std::size_t parent_dir_limit = filename.find_last_of("/", filename.find_last_of("/", filename.find_last_of("/")-1)-1);
-    fullConfigFileName << filename.substr(0, parent_dir_limit)  << "/ConfigFiles/F2Init.conf";
+    const std::string fullConfigFileName = copyDefaultFullConfig();
 
-    auto hash = karabo::data::Hash(
+    auto hash = Hash(
         "deviceId", TEST_DEVICE_ID,
         "environment", "FENICE",
         "quadrantId", "FENICE",
@@ -99,10 +150,18 @@ TEST_F(LadderTrimmingFixture, testDeviceInstantiation){
         "recvDeviceUDPPort", 8080,
         "dataSource", "XFELDAQSystem",
         "sendingASICs", "11110000_11110000",
-        "fullConfigFileName", fullConfigFileName.str());
+        "fullConfigFileName", fullConfigFileName);
     instantiateTestDevice(hash);
 
-    // TODO: Define a test body.
+    // The initialization function goes through STARTING and loads the full
+    // config file. Without PPT, receiver and processor devices around, it
+    // then ends in ERROR.
+    State state = waitWhileState(State::INIT);
+    state = waitWhileState(State::STARTING);
+    EXPECT_EQ(state, State::ERROR) << "Unexpected state: " << state.name();
+    EXPECT_EQ(m_deviceCli->get<std::string>(TEST_DEVICE_ID, "status"), "Not all devices are available");
 
     deinstantiateTestDevice();
+
+    std::filesystem::remove_all(std::filesystem::path(fullConfigFileName).parent_path());
 }
