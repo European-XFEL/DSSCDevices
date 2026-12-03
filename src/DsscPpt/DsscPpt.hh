@@ -455,9 +455,16 @@ namespace karabo {
                     res.begin(),
                     res.end(),
                     [](char c) {
-                        return !std::isalnum(c) && c != '_';
+                        return !std::isalnum(c) && c != '_' && c != '.';
                     }),
                 res.end());
+
+            // Insert something if the first character character
+            // of a property key is a digit
+            size_t idx = res.find_last_of('.') + 1;
+            if (std::isdigit(res[idx])) {
+                res.insert(idx, "k3s");
+            }
             return res;
         }
 
@@ -497,6 +504,7 @@ namespace karabo {
         void burstAcquisitionPolling();
         bool getConfigurationFromRemote();
         void requestScene(const karabo::data::Hash&);
+        bool check_iob(const int);
     };
 }
 

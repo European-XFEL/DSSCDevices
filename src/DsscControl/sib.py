@@ -11,11 +11,22 @@ import time
 from queue import Full, Queue
 
 import parse
-
 from karabo.bound import (
-    FLOAT_ELEMENT, INT32_ELEMENT, KARABO_CLASSINFO, NODE_ELEMENT,
-    OVERWRITE_ELEMENT, SLOT_ELEMENT, STRING_ELEMENT, UINT64_ELEMENT, Hash,
-    MetricPrefix, PythonDevice, State, Unit, Worker)
+    FLOAT_ELEMENT,
+    INT32_ELEMENT,
+    KARABO_CLASSINFO,
+    NODE_ELEMENT,
+    OVERWRITE_ELEMENT,
+    SLOT_ELEMENT,
+    STRING_ELEMENT,
+    UINT64_ELEMENT,
+    Hash,
+    MetricPrefix,
+    PythonDevice,
+    State,
+    Unit,
+    Worker,
+)
 
 from ._version import version as deviceVersion
 
@@ -177,8 +188,8 @@ class DsscSIB(PythonDevice):
             .reconfigurable()
             .commit(),
 
-            INT32_ELEMENT(expected).key("log")
-            .displayedName("LOG Mode")
+            INT32_ELEMENT(expected).key("logLevel")
+            .displayedName("Log Level")
             .description("Logging mode. 0: readings logging is disabled; 1: "
                          "logs only SIB-related sensor data; 2: sends only "
                          "ASIC calibrated data; 3: sends SIB sensor and ASIC "
@@ -632,12 +643,16 @@ class DsscSIB(PythonDevice):
             self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.socket.settimeout(5)
             self.socket.connect((hostname, port))  # connect
-            reply = self.socket.recv(self.BUFFER_SIZE)
+            reply = self.socket.recv(self.BUFFER_SIZE).decode().strip()
             self.logger.info(f"Connected to SIB. Reply: {reply}")
 
-            self.authenticate()  # authenticate
+            fw_version = ""
+            if "buildnumber" in reply.lower():
+                fw_version = reply.split()[-1]
 
-            configuration = Hash('som', self['som'], 'log', self['log'])
+            self.authenticate(fw_version)
+
+            configuration = Hash('som', self['som'], 'logLevel', self['logLevel'])
             self.configure_sib(configuration)  # send initial configuration
 
             self.socket.settimeout(1)
@@ -646,7 +661,7 @@ class DsscSIB(PythonDevice):
             self.logger.error(f"Cannot connect to SIB: {e}")
             return
 
-    def authenticate(self):
+    def authenticate(self, fw_version):
         try:
             # Stop logging
             self.socket.send(f"LOG 0;{DsscSIB.cmnd_terminator}".encode())
@@ -665,8 +680,13 @@ class DsscSIB(PythonDevice):
             self.socket.send(f"{password}{DsscSIB.cmnd_terminator}".encode())
             on_connect = self.socket.recv(self.BUFFER_SIZE)
 
-            self.socket.send(f"VER;{DsscSIB.cmnd_terminator}".encode())
-            fw_version = self.socket.recv(self.BUFFER_SIZE).decode().strip()
+            if not fw_version:
+                try:
+                    self.socket.send(f"VER;{DsscSIB.cmnd_terminator}".encode())
+                    fw_version = self.socket.recv(self.BUFFER_SIZE)
+                    fw_version = fw_version.decode().strip()
+                except TimeoutError:
+                    self.logger.info("SIB did not reply on version request")
             self.set("version", fw_version)
 
             self.logger.info(f"Authentication successful. Reply: {on_connect} - {fw_version}")
@@ -701,7 +721,8 @@ class DsscSIB(PythonDevice):
     def consumer(self):
         while True:
             data_row, ts = self.data_queue.get()
-            self.process_data_row(data_row, ts)
+            data = self.process_data(data_row)
+            self.set_properties(data, ts)
 
     def listener(self):
         data = ""
@@ -717,7 +738,7 @@ class DsscSIB(PythonDevice):
                 self.reset_last_updated()  # reset "last updated" counters
             except socket.timeout as e:
                 if counter > 0:
-                    if self['log'] > 0:
+                    if self['logLevel'] > 0:
                         # if LOG > 0 updates are expected all the time
                         counter -= 1
                         self.logger.debug(f"Listener caught this: {e}")
@@ -730,8 +751,8 @@ class DsscSIB(PythonDevice):
 
             ts = self.getActualTimestamp()
             data += new_data  # concatenate to old data
-            self.logger.debug(f"Data lenght: tot={len(data)} "
-                           f"new={len(new_data)} Bytes")
+            self.logger.debug(f"Data length: tot={len(data)} "
+                              f"new={len(new_data)} Bytes")
             data_split = data.split(DsscSIB.cmnd_terminator)
             if data.endswith(DsscSIB.cmnd_terminator):
                 # complete data -> process all
@@ -754,11 +775,7 @@ class DsscSIB(PythonDevice):
         h = Hash()
         epsilon = self['epsilon']
         try:
-            for key, value in result.named.items():
-                if not isinstance(value, str) and abs(value) == 65535:
-                    # 65535 means NaN
-                    value = math.nan
-
+            for key, value in result.items():
                 if self.is_update_required(key, value, epsilon):
                     # valid update
                     h[key] = value
@@ -792,98 +809,78 @@ class DsscSIB(PythonDevice):
 
         return True
 
-    def process_data_row(self, data, ts):
+    @staticmethod
+    def process_data(data: str) -> dict:
         data = data.replace('|', '!')  # '|' cannot be parsed correctly
+        result = dict()
 
         if 'SIB_MASTER' in data:  # LOG data
             if data.startswith('LOG['):
-                result = DsscSIB.log_parser.parse(data)
+                result = DsscSIB.log_parser.parse(data).named
             elif data.startswith('SIB_MASTER'):
-                result = DsscSIB.log_v2_parser.parse(data)
-            else:
-                return
-            if result is not None:
-                self.set_properties(result, ts)
+                result = DsscSIB.log_v2_parser.parse(data).named
 
         elif data.startswith('LOG['):
-            result = DsscSIB.log_counter_v2_parser.parse(data)
-            if result is not None:
-                self.set_properties(result, ts)
+            result = DsscSIB.log_counter_v2_parser.parse(data).named
 
         elif data.startswith('SIB['):
             if 'LastTrainID:' in data:
-                result = DsscSIB.last_trainid_parser.parse(data)
+                result = DsscSIB.last_trainid_parser.parse(data).named
             elif 'T_STATUS:' in data:
                 if 'Therm:' in data:
-                    result = DsscSIB.tstatus_v2_parser.parse(data)
+                    result = DsscSIB.tstatus_v2_parser.parse(data).named
                 else:
-                    result = DsscSIB.tstatus_parser.parse(data)
+                    result = DsscSIB.tstatus_parser.parse(data).named
             elif 'VCCSUM:' in data:
-                result = DsscSIB.vccsum_parser.parse(data)
+                result = DsscSIB.vccsum_parser.parse(data).named
             elif 'PPFC_T1:' in data:
-                result = DsscSIB.ppfc_parser.parse(data)
+                result = DsscSIB.ppfc_parser.parse(data).named
             elif 'IOB_T1:' in data:
-                result = DsscSIB.iob_parser.parse(data)
+                result = DsscSIB.iob_parser.parse(data).named
             elif 'MG:' in data:
-                result = DsscSIB.mg_parser.parse(data)
+                result = DsscSIB.mg_parser.parse(data).named
             elif 'DP1:' in data:
-                result = DsscSIB.t1_v2_parser.parse(data)
+                result = DsscSIB.t1_v2_parser.parse(data).named
             elif 'H1:' in data:
-                result = DsscSIB.t1_parser.parse(data)
+                result = DsscSIB.t1_parser.parse(data).named
             elif 'NTC' in data:
-                result = DsscSIB.ntc_parser.parse(data)
-            else:
-                # no match -> data won't be parsed
-                return
-
-            if result is not None:
-                self.set_properties(result, ts)
+                result = DsscSIB.ntc_parser.parse(data).named
 
         elif data.startswith('ASIC'):
-            # ASIC data
-            result = DsscSIB.asic_trainid_parser.parse(data)
-            if result is not None:
-                self.set_properties(result, ts)
+            result = DsscSIB.asic_trainid_parser.parse(data).named
 
         elif data.startswith('(0)'):
-            # ASIC data
-            h = Hash()
-            epsilon = self['epsilon']
             for row in data.rstrip(';').split(';'):
-                result = DsscSIB.asic_parser.parse(row)
+                res = DsscSIB.asic_parser.parse(row)
 
-                if result is None:
+                if res is None or 'asic_nr' not in res.named:
                     continue
 
-                if 'asic_nr' not in result.named:
-                    continue
-
-                asic_nr = result.named['asic_nr']
+                asic_nr = res.named['asic_nr']
                 if not (0 <= asic_nr < DsscSIB.ASICS):
                     continue
 
-                for k, value in result.named.items():
+                for k, value in res.named.items():
                     if k == 'asic_nr':
                         continue  # not a Karabo parameter
                     key = k.replace('ASICXX', f'asic{asic_nr:02d}')
 
-                    if abs(value) == 65535:
-                        value = math.nan  # 65535 means NaN
-                    if self.is_update_required(key, value, epsilon):
-                        h[key] = value
+                    result[key] = value
 
-            try:
-                if not h.empty():
-                    self.logger.debug(f"Setting {h}")
-                    self.set(h, ts)  # bulk set
-            except Exception as e:
-                self.logger.warning(f"Could not set {h}. {e}")
+        # Sanitize unitialized values to NaN
+        # The SIB sets unitialized values to either + or - 65535
+        # Convert this to NaN to highlight to operators that these are unset
+        for key in result:
+            if result[key] in (65535, -65535):
+                result[key] = math.nan
+
+        return result
 
     def configure_sib(self, configuration):
         if configuration.has('som'):
             som = configuration['som']
             self.socket.send(f"SOM {som};{DsscSIB.cmnd_terminator}".encode())
 
-        if configuration.has('log'):
-            log = configuration['log']
-            self.socket.send(f"LOG {log};{DsscSIB.cmnd_terminator}".encode())
+        if configuration.has('logLevel'):
+            log_level = configuration['logLevel']
+            self.socket.send(f"LOG {log_level};{DsscSIB.cmnd_terminator}".encode())

@@ -85,3 +85,35 @@ add_custom_target(
 )
 
 add_dependencies(${CMAKE_PROJECT_NAME} UpdateVersionHeader)
+
+
+if (BUILD_TESTS)
+
+    enable_testing()
+
+    add_executable(
+       test-${CMAKE_PROJECT_NAME}
+       tests/c++/testrunner.cc   # The test runner entry point
+       tests/c++/testDsscPpt.cc
+       tests/c++/testPPTScenes.cc
+    )
+
+    include("../cmake/find_dep.cmake")
+    find_dep(gtest gtest)
+
+    target_compile_options(
+        test-${CMAKE_PROJECT_NAME}
+        PUBLIC -Wfatal-errors -Wno-unused-local-typedefs
+               -Wno-deprecated-declarations -Wall)
+
+    target_link_libraries(
+        test-${CMAKE_PROJECT_NAME}
+        PRIVATE
+        Threads::Threads
+        ${CMAKE_PROJECT_NAME}
+        ${gtest_LIB}
+    )
+
+    add_test(NAME ${CMAKE_PROJECT_NAME}Tests COMMAND test-${CMAKE_PROJECT_NAME})
+
+endif()

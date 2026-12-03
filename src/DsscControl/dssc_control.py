@@ -3,16 +3,12 @@ Author: kirchgessner
 Creation date: April 1, 2017, 01:41 PM
 Copyright (c) European XFEL GmbH Hamburg. All rights reserved.
 """
-from asyncio import (
-    CancelledError,
-    gather,
-    TimeoutError,
-    wait_for,
-)
+from asyncio import CancelledError, TimeoutError, gather, wait_for
 from collections import ChainMap
 from typing import List
 
 from karabo.middlelayer import (
+    AccessLevel,
     AccessMode,
     Assignment,
     Bool,
@@ -38,9 +34,7 @@ from karabo.middlelayer import (
 from ._version import version as deviceVersion
 from .schemata import PptRowSchema
 
-
 NUM_QUADRANTS = 4
-NUM_MODULES = 16
 
 POWER_PROCEDURE_ALLOWED_STATES = [
     State.UNKNOWN,  # Detector not connected to. (PPT)
@@ -49,14 +43,14 @@ POWER_PROCEDURE_ALLOWED_STATES = [
 ]
 
 DEVICE_STATES = [
-    State.UNKNOWN,  # Devices not connected to (proxies or PPT to HW)
-    State.OFF,  # Mapping the power procedure State.PASSIVE to OFF
-    State.CHANGING,  # Used when creating proxies or inherited from PPT or power procedure
-    State.ON,  # Detector initialized (inherited from PPT)
+    State.UNKNOWN,    # Devices not connected to (proxies or PPT to HW)
+    State.OFF,        # Mapping the power procedure State.PASSIVE to OFF
+    State.CHANGING,   # Used when creating proxies or inherited from PPT or power procedure
+    State.ON,         # Detector initialized (inherited from PPT)
     State.ACQUIRING,  # Detector acquiring (fuses PPT ACQUIRING and STARTED)
-    State.ERROR,  # Any exceptions on this device, PPT, or power procedure
-    State.INIT,  # Creating proxies
-    State.ACTIVE,  # Internal, used when doing procedures (eg. darks or trim)
+    State.ERROR,      # Any exceptions on this device, PPT, or power procedure
+    State.INIT,       # Creating proxies
+    State.ACTIVE,     # Internal, used when doing procedures (eg. darks or trim)
 ]
 
 
@@ -94,6 +88,7 @@ class DsscControl(Device):
     async def framesToSend(self, value):
         self.framesToSend = value
         await self.set_many_remote(self.ppt_dev, numFramesToSendOut=self.framesToSend)
+        self.status = f"Set {self.framesToSend.value} frames"
 
     @UInt16(displayedName="Preburst Vetos", defaultValue=10,
             allowedStates={State.ON})
@@ -101,13 +96,13 @@ class DsscControl(Device):
         self.numPreBurstVetos = value
         await self.set_many_remote(self.ppt_dev, numPreBurstVetos=self.numPreBurstVetos)
 
-    runController = String(displayedName="DAQ RunController",
-                           description="Used for taking darks",
-                           assignment=Assignment.MANDATORY)
-
-    powerProcedure = String(displayedName="Power Procedure",
-                            description="Used for soft interlock",
-                            assignment=Assignment.MANDATORY)
+    powerProcedure = String(
+        displayedName="Power Procedure",
+        description="Used for soft interlock",
+        assignment=Assignment.MANDATORY,
+        requiredAccessLevel=AccessLevel.EXPERT,
+        accessMode=AccessMode.INITONLY,
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -116,10 +111,8 @@ class DsscControl(Device):
         self.ppt_devices = [None for i in range(NUM_QUADRANTS)]
         self.ppt_dev = []  # short list of active ppt devices
 
-        # DAQ proxies for darks taking
-        self.run_controller = None
-        self.ppt_dev_QuadMap = {}  # index map of connected ppt devices
-        self.proc_dev_indx = {}
+        # Index map of connected ppt devices
+        self.ppt_dev_QuadMap = {}   # TODO: can this be refactored out?
 
         # Proxy for power procedure
         self.power_procedure = None
@@ -130,30 +123,12 @@ class DsscControl(Device):
         # Keeps track of state updates in state fusion
         self._last_status_update: str = None
 
-        # Background task initialized in connectDevices
+        # Background tasks initialized in connectDevices
         self.state_fusion_task = None
+        self.frame_monitoring_task = None
 
     async def onInitialization(self):
         await self.connectDevices()
-
-    async def startAcquisition(self):
-        # TODO: Refactor to use karaboDevices/daqController
-        if self.run_controller.state != State.MONITORING:
-            self.status = "XFEL DAQ not in monitoring state"
-            if self.run_controller.state == State.ACQUIRING:
-                await self.stopAcquisition()
-
-        await self.run_controller.record()
-        await waitUntil(lambda: self.run_controller.globalState.daqGlobalState == State.ACQUIRING)
-
-    async def stopAcquisition(self):
-        # TODO: Refactor to use karaboDevices/daqController
-        if self.run_controller.globalState.daqGlobalState != State.ACQUIRING:
-            self.status = "XFEL DAQ not in acquiring state"
-            return
-
-        await self.run_controller.tune()
-        await waitUntil(lambda: self.run_controller.globalState == State.MONITORING)
 
     @Slot(displayedName="Update devices list",
           description="Connect to devices",
@@ -162,6 +137,10 @@ class DsscControl(Device):
         if self.state_fusion_task is not None:
             self.state_fusion_task.cancel()
             self.state_fusion_task = None
+
+        if self.frame_monitoring_task is not None:
+            self.frame_monitoring_task.cancel()
+            self.frame_monitoring_task = None
 
         self.state = State.CHANGING
         self.status = "Connecting to devices..."
@@ -196,20 +175,24 @@ class DsscControl(Device):
 
         self.connectedPptDev = ", ".join(sorted(connected_ppt_devices))
 
+        if self.expertMode:
+            self.logger.info("EXPERT MODE: NOT LOCKING DEVICES")
+            self.status = "EXPERT MODE: NOT LOCKING DEVICES"
+
         try:
             self.power_procedure = await wait_for(connectDevice(self.powerProcedure), timeout=3)
         except TimeoutError:
             if not self.expertMode:
                 self.state = State.ERROR
                 self.status = "Power Procedure not available"
-                self.log.INFO("DOC personel: this device relies on MDL "
-                              f"{self.powerProcedure}, which was not found. "
-                              "Instantiate it or contact DET OCD.")
+                self.logger.info("DOC personel: this device relies on MDL "
+                                 f"{self.powerProcedure}, which was not found. "
+                                 "Instantiate it or contact DET OCD.")
                 return
 
-        self.run_controller = await connectDevice(self.runController)
 
         self.state_fusion_task = background(self.state_fusion())
+        self.frame_monitoring_task = background(self.monitor_frames())
         self.status = "Done connecting to devices"
 
     @Slot(displayedName="Init PPT devices",
@@ -227,13 +210,13 @@ class DsscControl(Device):
                 if ppt_device.state in [State.OFF, State.ON, State.STOPPED]:
                     to_init.append(ppt_device.initSystem())
             await gather(*to_init)
-            self.log.INFO("Init PPT")
+            self.logger.info("Init PPT")
             await self.set_many_remote(self.ppt_dev,
                                numBurstTrains=self.numIterations,
                                numFramesToSendOut=self.framesToSend)
             self.status = "PPT devices initialized"
         except Exception as e:
-            self.log.ERROR(f"Exception caught: {e}")
+            self.logger.error(f"Exception caught: {e}")
 
     @Slot(displayedName="Check ASICs/Reset on PPT devices",
           description="Check ASICs/Reset on all PPT devices",
@@ -244,7 +227,7 @@ class DsscControl(Device):
         for ppt_device in self.ppt_dev:
             to_checkReset.append(ppt_device.checkASICReset())
         await gather(*to_checkReset)
-        self.log.INFO("Check ASICs/Reset")
+        self.logger.info("Check ASICs/Reset")
         self.status = "ASICs are reset on all PPTs"
 
     @Slot(displayedName="Start Data sending",
@@ -277,7 +260,7 @@ class DsscControl(Device):
                 to_stop.append(device.stopStandalone())
         await gather(*to_stop)
 
-        self.log.INFO("Stop PPT acquisition")
+        self.logger.info("Stop PPT acquisition")
         self.status = "PPTs stopped"
 
     @Slot(displayedName="Run Burst Acquisition",
@@ -285,22 +268,6 @@ class DsscControl(Device):
           allowedStates={State.ON})
     async def acquireBursts(self):
         await gather(*(ppt.startBurstAcquisition() for ppt in self.ppt_dev))
-
-    # SOFT POWER PROCEDURE INTERLOCK
-    # As part of soft interlocks, the power procedure is locked, such that it
-    # can only be operated from here. Its slots are replicated here with added
-    # states, such that they cannot be called while data is being sent.
-
-    # This disables the devices locks, which may lead to hardware damage when
-    # using DEPFET sensors.
-    expertMode = Bool(displayedName="Expert Mode - High Risk of Damage",
-                      description="This is a DET EXPERT parameter. Safety "
-                                  "features of this device will be disabled. "
-                                  "This can lead to substantial hardware damage!"
-                                  " Do not do this unless you are instructed so "
-                                  "by a member of the DET group!",
-                      defaultValue=False,
-                      accessMode=AccessMode.INITONLY)
 
     async def set_many_remote(self, devices: List['proxy'], **kwargs):
         coros = [setWait(dev, **kwargs) for dev in devices]
@@ -322,6 +289,51 @@ class DsscControl(Device):
     async def onException(self, slot, exception, traceback):
         self.state = State.ERROR
         self.status = f"{slot}: {exception}"
+
+    async def monitor_frames(self):
+        """Monitor frames accross PPTs.
+
+        While frames are expected to be set here, it happens that they're set
+        manually on a PPT device.
+        This background task monitors frames and update all if any changes.
+
+        The timestamp is checked to ensure that changes coming from remote
+        devices are newer than ours, and not due to us changing the value here.
+        (This allows smooth update of frames to send from remote devices and
+        from here.)
+        """
+        while True:
+            frames = {ppt.deviceId: ppt.numFramesToSendOut
+                      for ppt in self.ppt_dev}
+
+            for did, frames_to_send in frames.items():
+                if (frames_to_send != self.framesToSend
+                    and frames_to_send.timestamp > self.framesToSend.timestamp):
+                    self.framesToSend = frames_to_send
+                    await self.set_many_remote(
+                        self.ppt_dev,
+                        numFramesToSendOut=self.framesToSend
+                    )
+                    self.status = f"Set {self.framesToSend.value} frames from {did}"
+                    break
+
+            await waitUntilNew(*frames.values())
+
+    # SOFT POWER PROCEDURE INTERLOCK
+    # As part of soft interlocks, the power procedure is locked, such that it
+    # can only be operated from here. Its slots are replicated here with added
+    # states, such that they cannot be called while data is being sent.
+
+    # This disables the devices locks, which may lead to hardware damage when
+    # using DEPFET sensors.
+    expertMode = Bool(displayedName="Expert Mode - High Risk of Damage",
+                      description="This is a DET EXPERT parameter. Safety "
+                                  "features of this device will be disabled. "
+                                  "This can lead to substantial hardware damage!"
+                                  " Do not do this unless you are instructed so "
+                                  "by a member of the DET group!",
+                      defaultValue=False,
+                      accessMode=AccessMode.INITONLY)
 
     async def state_fusion(self):
         """Fuse the states of PPTs and Power Procedure into allowed states."""
@@ -387,32 +399,32 @@ class DsscControl(Device):
             except TimeoutError:
                 pass  # Timeout due to forcing state update monitoring just above
             except CancelledError:
-                self.log.DEBUG("State fusion cancelled")
+                self.logger.debug("State fusion cancelled")
                 return  # eg. the task gets cancelled
             except Exception as e:
                 # Handle issues such as PPTs out of sync
-                self.log.WARN(f"Exception in state fusion:\n {e}")
+                self.logger.warning(f"Exception in state fusion:\n {e}")
                 failures_left -= 1
 
             failures_left = 10  # Reset the counter on success
 
-            # Update locks on remote devices
-            if self.state in {State.ERROR, State.ACQUIRING, State.CHANGING}:
-                # Set the appropriate locks depending on the source of changes.
-                if self.power_procedure.deviceId == source:
-                    coros = (lock(ppt) for ppt in self.ppt_dev
-                             if not ppt.lockedBy)
-                    await gather(*coros)
-                if "PPTs" in source and not self.power_procedure.lockedBy:
-                    await lock(self.power_procedure)
+            if not self.expertMode:  # Update locks on remote devices
+                if self.state in {State.ERROR, State.ACQUIRING, State.CHANGING}:
+                    # Set the appropriate locks depending on the source of changes.
+                    if self.power_procedure.deviceId == source:
+                        coros = (lock(ppt) for ppt in self.ppt_dev
+                                 if not ppt.lockedBy)
+                        await gather(*coros)
+                    if "PPTs" in source and not self.power_procedure.lockedBy:
+                        await lock(self.power_procedure)
 
-            if self.state in {State.OFF, State.ON}:
-                # Idling, free all locks that may exist.
-                coros = []
-                for px in [*self.ppt_dev, self.power_procedure]:
-                    if px.lockedBy == self.deviceId:
-                        coros.append(px.slotClearLock())
-                await gather(*coros)
+                if self.state in {State.OFF, State.ON}:
+                    # Idling, free all locks that may exist.
+                    coros = []
+                    for px in (*self.ppt_dev, self.power_procedure):
+                        if px.lockedBy == self.deviceId:
+                            coros.append(px.slotClearLock())
+                    await gather(*coros)
 
         else:  # Loop exited after 10 consecutive failures
             self.status = "State Fusion failed 10 times in a row!"
@@ -420,10 +432,11 @@ class DsscControl(Device):
 
     async def onDestruction(self):
         # Clear all locks on remote devices if locked by us.
+        coros = []
         for px in [*self.ppt_dev, self.power_procedure]:
-            if px.lockedBy == self.deviceId:
+            if px is not None and px.lockedBy == self.deviceId:
                 coros.append(px.slotClearLock())
         try:
             await gather(*coros)
         except KaraboError as e:  # A proxy went down before this device
-            self.log.WARN(str(e))
+            self.logger.warning(str(e))
