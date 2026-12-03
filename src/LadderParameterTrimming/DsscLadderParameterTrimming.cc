@@ -2468,7 +2468,13 @@ void DsscLadderParameterTrimming::waitJTAGEngineDone() {
     bool DsscLadderParameterTrimming::checkPPTInputConnected() {
         if (!isPPTDeviceAvailable()) return false;
 
-        auto inputConnection = remote().get<vector < string >> (m_pptDeviceId, "registerConfigInput.connectedOutputChannels");
+        vector<string> inputConnection;
+        try {
+            inputConnection = remote().get<vector < string >> (m_pptDeviceId, "registerConfigInput.connectedOutputChannels");
+        } catch (const std::exception& e) {
+            KARABO_LOG_FRAMEWORK_WARN << getInstanceId() << " Could not get input connections of " << m_pptDeviceId << ": " << e.what();
+            return false;
+        }
 
         if (inputConnection.empty()) return false;
 
