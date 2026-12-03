@@ -668,7 +668,7 @@ namespace karabo {
                  }
             }
         }
-       	const_cast<util::Hash*>(&data)->set("image.data", reshapedImageData);
+       	const_cast<data::Hash*>(&data)->set("image.data", reshapedImageData);
        	cout << "    reshaped: from:" 
 	     << imageDataShape[0]
 	     << ", " << imageDataShape[1]
