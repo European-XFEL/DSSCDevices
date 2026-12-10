@@ -6,7 +6,7 @@
     - export REL_OS_VERS_LONG=${VERSION_ID%%.*}
     - export BUILD_TYPE=Debug
     - >
-      if test "$REL_OS_NAME" == "AlmaLinux"; then
+      if test "$REL_OS_NAME" == "Red"; then
         REL_OS_NAME=RedHat
         dnf install gsl-devel --assumeyes
       fi;
@@ -54,5 +54,5 @@ installation:
   <<: *test_build
   parallel:
     matrix:
-      - ARCH_TAG: ["almalinux-9-009"]
-        KARABO_TAG: ["latest_build"]
+      - ARCH_TAG: ["redhat-9-007"]
+        KARABO_TAG: ["3.0.16", "latest_prerelease_build"]
