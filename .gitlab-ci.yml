@@ -6,7 +6,7 @@
     - export REL_OS_VERS_LONG=${VERSION_ID%%.*}
     - export BUILD_TYPE=Debug
     - >
-      if test "$REL_OS_NAME" == "AlmaLinux"; then
+      if test "$REL_OS_NAME" == "Red"; then
         REL_OS_NAME=RedHat
         dnf install gsl-devel --assumeyes
       fi;
