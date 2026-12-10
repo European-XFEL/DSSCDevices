@@ -55,4 +55,4 @@ installation:
   parallel:
     matrix:
       - ARCH_TAG: ["redhat-9-007"]
-        KARABO_TAG: ["3.0.16", "latest_prelease_build"]
+        KARABO_TAG: ["3.0.16", "latest_prerelease_build"]
