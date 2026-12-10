@@ -474,7 +474,12 @@ namespace karabo {
             std::string item;
 
             while (std::getline(ss, item, '.')) {
-                res.push_back(item);
+                if(item.rfind("k3s", 0) == 0) {
+                    // Remove the previously inserted key fix
+                    res.push_back(item.substr(3));
+                } else {
+                    res.push_back(item);
+                }
             }
 
             return res;

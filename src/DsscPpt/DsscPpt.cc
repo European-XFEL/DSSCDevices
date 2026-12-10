@@ -2183,12 +2183,14 @@ namespace karabo {
             std::string regName, std::string tagName, std::string rootNode){
         
         
-        std::string rootRegName = rootNode + "." + regName;        
+        // Sanitize level by level, as in generateConfigRegElements,
+        // so that every key component matches the schema
+        std::string rootRegName = sanitizeKey(rootNode + "." + regName);
         
         const auto moduleSets = reg->getModuleSetNames();
 
         for (const auto & modSetName : moduleSets) { 
-            std::string keyModuleSetName(rootRegName + "." + modSetName);
+            std::string keyModuleSetName = sanitizeKey(rootRegName + "." + modSetName);
 
             std::vector<std::string> modules_strvec = reg->getModules(modSetName);
             const auto signalNames = reg->getSignalNames(modSetName);
@@ -2198,16 +2200,16 @@ namespace karabo {
                     continue;
                 }
                 
-                std::string keySignalName(keyModuleSetName + "." + sigName);
+                std::string keySignalName = sanitizeKey(keyModuleSetName + "." + sigName);
                 
                
                 std::vector<uint32_t> signalVals = reg->getSignalValues(modSetName,"all",sigName);
                 int i = 0;
                 for(auto module_str : modules_strvec){
 
-                  std::string modSignalName(keySignalName + "." + module_str);
+                  std::string modSignalName = sanitizeKey(keySignalName + "." + module_str);
                   
-                  this->set<unsigned int>(sanitizeKey(modSignalName), signalVals[i]);
+                  this->set<unsigned int>(modSignalName, signalVals[i]);
 
                   //string keyModuleName(regName + "." + modSetName + "." + sigName);
 
@@ -2270,7 +2272,10 @@ namespace karabo {
         
         karabo::data::Schema theschema = this->getFullSchema();
         for(auto it : diff_entries){
-            auto SplitVec = splitKey(it.first);
+            std::vector<std::string> SplitVec;
+            boost::split(SplitVec, it.first, boost::is_any_of("."));
+
+            const std::string moduleId = splitKey(it.first).back();  // strip the k3s prefix
            
             std::string selModSet = theschema.getDisplayedName(s_dsscConfBaseNode + "." \
                     + SplitVec[0]+"."+SplitVec[1]);
@@ -2279,18 +2284,18 @@ namespace karabo {
             
             
             SuS::ConfigReg* configRegister;
-            KARABO_LOG_FRAMEWORK_INFO << getInstanceId() << " " << selModSet + "\t" +  SplitVec.back() + "\t" + sigName + " :\t" << it.second;
+            KARABO_LOG_FRAMEWORK_INFO << getInstanceId() << " " << selModSet + "\t" +  moduleId + "\t" + sigName + " :\t" << it.second;
             try{
                 if(it.first.substr(0,4) == "EPCR"){
                     configRegister =  m_ppt->getRegisters("epc");
-                    configRegister->setSignalValue(selModSet, SplitVec.back(), sigName, it.second);
+                    configRegister->setSignalValue(selModSet, moduleId, sigName, it.second);
                     {
                         DsscScopedLock lock(&m_accessToPptMutex, __func__);
                         m_ppt->programEPCRegister(selModSet);
                     }
                 }else if(it.first.substr(0,4) == "IOBR"){
                     configRegister =  m_ppt->getRegisters("iob");
-                    configRegister->setSignalValue(selModSet, SplitVec.back(), sigName, it.second);
+                    configRegister->setSignalValue(selModSet, moduleId, sigName, it.second);
                     const uint32_t module = get<uint32_t>("selModule");
                     setActiveModule(module);
                     {
@@ -2301,7 +2306,7 @@ namespace karabo {
                     configRegister =  m_ppt->getRegisters("jtag");
                     uint32_t module = std::stoul(SplitVec[0].substr(SplitVec[0].length()-1, SplitVec[0].length()-1));
                     setActiveModule(module);
-                    configRegister->setSignalValue(selModSet, SplitVec.back(), sigName, it.second);                
+                    configRegister->setSignalValue(selModSet, moduleId, sigName, it.second);
                     {
                         DsscScopedLock lock(&m_accessToPptMutex, __func__);
                         m_ppt->programJtagSingle(selModSet);
