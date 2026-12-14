@@ -133,7 +133,7 @@ class DsscControl(Device):
         # Background tasks initialized in connectDevices
         self.state_fusion_task = None
         self.frame_monitoring_task = None
-        self.rate_monitoring_task = None
+        self.warnings_monitoring_task = None
 
     async def onInitialization(self):
         await self.connectDevices()
@@ -150,9 +150,9 @@ class DsscControl(Device):
             self.frame_monitoring_task.cancel()
             self.frame_monitoring_task = None
 
-        if self.rate_monitoring_task is not None:
-            self.rate_monitoring_task.cancel()
-            self.rate_monitoring_task = None
+        if self.warnings_monitoring_task is not None:
+            self.warnings_monitoring_task.cancel()
+            self.warnings_monitoring_task = None
 
         self.state = State.CHANGING
         self.status = "Connecting to devices..."
@@ -205,7 +205,7 @@ class DsscControl(Device):
 
         self.state_fusion_task = background(self.state_fusion())
         self.frame_monitoring_task = background(self.monitor_frames())
-        self.rate_monitoring_task = background(self.monitor_rates())
+        self.warning_monitoring_task = background(self.monitor_warnings())
         self.status = "Done connecting to devices"
 
     @Slot(displayedName="Init PPT devices",
@@ -332,49 +332,15 @@ class DsscControl(Device):
 
             await waitUntilNew(*frames.values())
 
-    async def monitor_rates(self):
-        """Monitor the output rate across PPTs.
-
-        For the DSSC, in XTDF, a frame needs to be multiplied by 10.55 to get
-        its bitrate (eg. 400 frames * 10.55 = 4220).
-        The PPT, however, averages the rate over N seconds (now hardcoded to 5)
-        In practice, I find 10.486 to be a closer match. (Does the PPT only
-        report the pixel payload without headers, metadata, padding?).
-        (400 frames * 10.486 = 4914).
-
-        As such, the function here checks if we're within a couple of
-        percentage points. This is good enough to validate if there's issues
-        with the veto pattern blocking the acquisition of further frames, or
-        the detector misbehaving.
-
-        https://redmine.xfel.eu/issues/245631 has a bit more context.
-        """
+    async def monitor_warnings(self):
         while True:
-            rates = {ppt.deviceId: ppt.ethOutputRate for ppt in self.ppt_dev}
-            frames = {ppt.deviceId: ppt.numFramesToSendOut for ppt in self.ppt_dev}
-            state = {ppt.deviceId: ppt.state for ppt in self.ppt_dev}
-
-            msg = ""
-            any_warning = False
-
-            for did in rates.keys():
-                if state[did] != State.ACQUIRING:
-                    continue
-
-                theoretical = int(frames[did]) * 10.55
-                percentage_points = (theoretical / 100) * 2  # Make it 2 pp.
-                off_by = abs(theoretical - rates[did])
-                passes = off_by <= percentage_points
-                if not passes:
-                    any_warning = True
-                    msg += f"{did} rate is unexpected "
+            rateWarnings = {ppt.deviceId: ppt.rateWarning for ppt in self.ppt_dev}
+            any_warning = any(warning for warning in rateWarnings.items())
 
             if any_warning != self.rateWarning:
                 self.rateWarning = any_warning
-            if msg != self.status:
-                self.status = msg
 
-            await waitUntilNew(*rates.values())
+            await waitUntilNew(*rateWarnings.values())
 
     # SOFT POWER PROCEDURE INTERLOCK
     # As part of soft interlocks, the power procedure is locked, such that it
