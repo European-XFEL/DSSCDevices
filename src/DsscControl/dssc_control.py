@@ -90,6 +90,13 @@ class DsscControl(Device):
         await self.set_many_remote(self.ppt_dev, numFramesToSendOut=self.framesToSend)
         self.status = f"Set {self.framesToSend.value} frames"
 
+    rateWarning = Bool(
+        displayedName="Rate Warning",
+        defaultValue=False,
+        requiredAccessLevel=AccessLevel.EXPERT,
+        accessMode=AccessMode.READONLY,
+    )
+
     @UInt16(displayedName="Preburst Vetos", defaultValue=10,
             allowedStates={State.ON})
     async def numPreBurstVetos(self, value):
@@ -126,6 +133,7 @@ class DsscControl(Device):
         # Background tasks initialized in connectDevices
         self.state_fusion_task = None
         self.frame_monitoring_task = None
+        self.warnings_monitoring_task = None
 
     async def onInitialization(self):
         await self.connectDevices()
@@ -141,6 +149,10 @@ class DsscControl(Device):
         if self.frame_monitoring_task is not None:
             self.frame_monitoring_task.cancel()
             self.frame_monitoring_task = None
+
+        if self.warnings_monitoring_task is not None:
+            self.warnings_monitoring_task.cancel()
+            self.warnings_monitoring_task = None
 
         self.state = State.CHANGING
         self.status = "Connecting to devices..."
@@ -193,6 +205,7 @@ class DsscControl(Device):
 
         self.state_fusion_task = background(self.state_fusion())
         self.frame_monitoring_task = background(self.monitor_frames())
+        self.warning_monitoring_task = background(self.monitor_warnings())
         self.status = "Done connecting to devices"
 
     @Slot(displayedName="Init PPT devices",
@@ -291,7 +304,7 @@ class DsscControl(Device):
         self.status = f"{slot}: {exception}"
 
     async def monitor_frames(self):
-        """Monitor frames accross PPTs.
+        """Monitor frames across PPTs.
 
         While frames are expected to be set here, it happens that they're set
         manually on a PPT device.
@@ -318,6 +331,16 @@ class DsscControl(Device):
                     break
 
             await waitUntilNew(*frames.values())
+
+    async def monitor_warnings(self):
+        while True:
+            rateWarnings = {ppt.deviceId: ppt.rateWarning for ppt in self.ppt_dev}
+            any_warning = any(warning for warning in rateWarnings.items())
+
+            if any_warning != self.rateWarning:
+                self.rateWarning = any_warning
+
+            await waitUntilNew(*rateWarnings.values())
 
     # SOFT POWER PROCEDURE INTERLOCK
     # As part of soft interlocks, the power procedure is locked, such that it

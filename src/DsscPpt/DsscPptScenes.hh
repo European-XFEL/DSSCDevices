@@ -195,6 +195,8 @@ std::string getControlScene(const std::string& instanceId, const std::string& qu
         << "<svg:rect krb:class=\"DisplayComponent\" krb:widget=\"DisplayLabel\" krb:keys=\"" << instanceId << ".selPixelSignal\" x=\"970\" y=\"70\" width=\"121\" height=\"31\" "
         << "/>"
         << "<svg:rect krb:class=\"EditableApplyLaterComponent\" krb:widget=\"EditableComboBox\" krb:keys=\"" << instanceId << ".selPixelSignal\" x=\"810\" y=\"70\" width=\"160\" height=\"31\" "
+        << "/>"
+        << "<svg:rect krb:class=\"DisplayComponent\" krb:widget=\"DisplayErrorBool\" krb:keys=\"" << instanceId << ".rateWarning\" x=\"547\" y=\"110\" width=\"21\" height=\"31\" krb:invert=\"true\" "
         << "/>";
 
         if(isDepfet) {

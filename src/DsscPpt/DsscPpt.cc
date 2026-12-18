@@ -246,6 +246,13 @@ namespace karabo {
                 .defaultValue(0)
                 .commit();
 
+        BOOL_ELEMENT(expected).key("rateWarning")
+                .displayedName("Rate Warning")
+                .description("")
+                .readOnly()
+                .defaultValue(false)
+                .commit();
+
         UINT32_ELEMENT(expected).key("initDistance")
                 .displayedName("Init Distance")
                 .description("Wait cycles after power up digital voltage and start jtag programming")
@@ -1956,6 +1963,7 @@ namespace karabo {
         }
 
         this->set("ethOutputRate", 0);
+        this->set("rateWarning", false);
         this->updateGuiOtherParameters();  // Query the detector for its settings
     }
 
@@ -4698,12 +4706,33 @@ namespace karabo {
                     outputRate = m_ppt->getEPCParam("Eth_Output_Data_Rate", "0", "Eth_Output_Data_Rate")/(1E6/128.0);
                 }
 
+                /* For the DSSC, in XTDF, a frame needs to be multiplied by 10.55 to get
+                    its bitrate (eg. 400 frames * 10.55 = 4220).
+                    The PPT, however, averages the rate over N seconds (now hardcoded to 5)
+                    In practice, I find 10.486 to be a closer match. (Does the PPT only
+                    report the pixel payload without headers, metadata, padding?).
+                    (400 frames * 10.486 = 4914).
+
+                    As such, the function here checks if we're within a couple of
+                    percentage points. This is good enough to validate if there's issues
+                    with the veto pattern blocking the acquisition of further frames, or
+                    the detector misbehaving.
+
+                    https://redmine.xfel.eu/issues/245631 has a bit more context. */
+                double theoretical = this->get<uint32_t>("numFramesToSendOut") * 10.55;
+                double percentage_points = (theoretical / 100) * 2;  // Make it 2 pp.
+                double off_by = abs(theoretical - outputRate);
+                bool rateWarning = off_by >= percentage_points;
+
                 Hash h;
                 if (outputRate != this->get<uint32_t>("ethOutputRate")) {
                     h.set("ethOutputRate", outputRate);
                 }
                 if (pptTemp != this->get<uint32_t>("pptTemp")) {
                     h.set<uint32_t>("pptTemp", pptTemp);
+                }
+                if (rateWarning != this->get<bool>("rateWarning")) {
+                    h.set<bool>("rateWarning", rateWarning);
                 }
                 if (!h.empty()) { this->set(h); }
 
